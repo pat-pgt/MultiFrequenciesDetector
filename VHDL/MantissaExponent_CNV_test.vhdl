@@ -1,4 +1,35 @@
 library IEEE;
+use IEEE.STD_LOGIC_1164.all;
+
+entity Check_stable is
+
+  port (
+    CLK           : in  std_logic;
+    current_input : in  std_logic_vector;
+    same_as_prev  : out natural);
+
+end entity Check_stable;
+
+
+architecture arch of Check_stable is
+  signal last_input : std_logic_vector(current_input'range);
+begin  -- architecture arch
+
+  main_proc : process (CLK) is
+  begin
+    if rising_edge(CLK) then
+      if last_input = current_input then
+        same_as_prev <= same_as_prev + 1;
+      else
+        same_as_prev <= 0;
+      end if;
+      last_input <= current_input;
+    end if;
+  end process main_proc;
+
+end architecture arch;
+
+library IEEE;
 use IEEE.STD_LOGIC_1164.all,
   ieee.numeric_std.all,
   work.Utils_pac.StateNumbers_2_BitsNumbers,
@@ -26,8 +57,9 @@ use IEEE.STD_LOGIC_1164.all,
 entity MantissaExponent_CNV_coarse_test is
 
   generic (
-    mantissa_out_size    : integer range 3 to reg_size := 4;
-    reg_syncs_per_strobe : integer range 2 to 50       := 3);
+    mantissa_out_size       : integer range 3 to reg_size := 4;
+    reg_syncs_per_strobe    : integer range 2 to 50       := 3;
+    strobe_extra_setup_time : natural                     := 3);
 
 end entity MantissaExponent_CNV_coarse_test;
 
@@ -38,14 +70,24 @@ architecture arch of MantissaExponent_CNV_coarse_test is
   signal clock_cycles_counter : unsigned(StateNumbers_2_BitsNumbers(2 * reg_size + reg_syncs_per_strobe) - 1 downto
                                          0) :=
     to_unsigned(reg_syncs_per_strobe * reg_size, StateNumbers_2_BitsNumbers(2 * reg_size + reg_syncs_per_strobe));
-  signal mantissa_counter          : unsigned(mantissa_out_size - 1 downto 0) := (others => '0');
-  signal mantissa_dut_out          : std_logic_vector(mantissa_counter'range);
-  signal step_counter              : natural                                  := 0;
-  signal step_two_exponent_counter : integer                                  := 0;
+  signal mantissa_counter : unsigned(mantissa_out_size - 1 downto 0) := (others => '0');
+  signal mantissa_dut_out : std_logic_vector(mantissa_counter'range);
+  signal mantissa_stable  : natural;
+
+  signal step_counter              : natural := 0;
+  signal step_two_exponent_counter : integer := 0;
   signal step_three_exponent_counter :
     unsigned(StateNumbers_2_BitsNumbers(mantissa_out_size - 1) downto 0);
   signal exponent_dut_out : std_logic_vector(StateNumbers_2_BitsNumbers(reg_size/arithm_size) - 1 downto 0);
-  signal reg_sync_dut     : std_logic;
+  signal exponent_stable  : natural;
+
+  -- Could have been a boolean.
+  -- The std_logic has (at least) 3 states for stable, bad, not required
+  -- The wave viewers can display the bad in red as well (while using the X state)
+  signal step_2_data_strobe_stable  : std_logic;
+  signal data_strobe_unstable_count : natural := 0;
+  
+  signal reg_sync_dut : std_logic;
   -- TODO initialize at least with strobe = 1
   signal meta_data_dut : meta_data_t := (octave     => (others => 'U'), note => (others => 'U'),
                                          data_valid => 'U',
@@ -59,6 +101,8 @@ architecture arch of MantissaExponent_CNV_coarse_test is
   signal scz_dut_strobe     : std_logic;
   signal scz_dut_out_strobe : std_logic;
   component MantissaExponent_CNV_coarse is
+    generic (
+      strobe_extra_setup_time : natural);
     port (
       CLK           : in  std_logic;
       RST           : in  std_logic;
@@ -71,6 +115,14 @@ architecture arch of MantissaExponent_CNV_coarse_test is
       );
 
   end component MantissaExponent_CNV_coarse;
+  component Check_stable is
+
+    port (
+      CLK           : in  std_logic;
+      current_input : in  std_logic_vector;
+      same_as_prev  : out natural);
+
+  end component Check_stable;
 
 begin
   scz_dut_cos        <= scz_dut.the_cos;
@@ -163,16 +215,40 @@ begin
           scz_dut.the_cos(scz_dut.the_cos'high downto scz_dut.the_cos'high - arithm_size + 1) <=
             (others => 'X');
         end if;
+      else
+        case step_counter is
+          when 1 =>
+            -- Check if the data output is stable before, during and after the strobe
+            if meta_data_out_dut.strobe = '1' then
+              -- the data should be stable for at least the setup time
+              if mantissa_stable >= (strobe_extra_setup_time + 1) and
+                exponent_stable >= (strobe_extra_setup_time + 1) then
+                step_2_data_strobe_stable <= '0';                
+              else
+                step_2_data_strobe_stable <= 'X';
+                data_strobe_unstable_count <= data_strobe_unstable_count + 1;
+              end if;
+            else
+              -- if the strobe is low, no data stable is required
+              step_2_data_strobe_stable <= 'Z';
+            end if;
+          when others => null;
+        end case;
       end if CLK_1_IF;
       CLK <= not CLK;
       wait for 1 ps;
     else
       assert false report "Simulation is over" severity note;
+      assert false
+        report "The data has been unstable for " & natural'image( data_strobe_unstable_count ) & " master clock cycles"
+        severity note;
       wait;                             -- for ever
     end if;
   end process main_proc;
 
   MantissaExponent_CNV_coarse_instanc : MantissaExponent_CNV_coarse
+    generic map (
+      strobe_extra_setup_time)
     port map (
       CLK,
       RST,
@@ -184,5 +260,16 @@ begin
       exponent_out  => exponent_dut_out
       );
 
+  check_mantissa_stable : Check_stable
+    port map (
+      CLK           => not CLK,
+      current_input => mantissa_dut_out,
+      same_as_prev  => mantissa_stable);
+
+  check_exponent_stable : Check_stable
+    port map (
+      CLK           => not CLK,
+      current_input => exponent_dut_out,
+      same_as_prev  => exponent_stable);
 
 end architecture arch;

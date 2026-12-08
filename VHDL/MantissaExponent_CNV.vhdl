@@ -39,7 +39,7 @@ entity MantissaExponent_CNV_coarse is
     --! Then the setup time is one master clock cycle.
     --! More delay may be required to run on slower technologies
     --!   or to connect the signals via unbalanced paths.
-    strobe_extra_setup_time : natural               := 2;
+    strobe_extra_setup_time : natural;
     --! The strobe is reset to 0 during the register sync.
     --! Resetting earlier would have need a counter, as there is no pre reg_sync.\n
     --! If the cycles contains more than 2 register sync,
