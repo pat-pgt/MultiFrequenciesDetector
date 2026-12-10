@@ -78,7 +78,7 @@ architecture arch of MantissaExponent_CNV_coarse_test is
   signal step_two_exponent_counter : integer := 0;
   signal step_three_exponent_counter :
     unsigned(StateNumbers_2_BitsNumbers(mantissa_out_size - 1) downto 0);
-  signal exponent_dut_out : std_logic_vector(StateNumbers_2_BitsNumbers(reg_size/arithm_size) - 1 downto 0);
+  signal exponent_dut_out : std_logic_vector(StateNumbers_2_BitsNumbers(reg_size/arithm_size + 1) - 1 downto 0);
   signal exponent_stable  : natural;
 
   -- Could have been a boolean.
@@ -111,7 +111,7 @@ architecture arch of MantissaExponent_CNV_coarse_test is
       meta_data_out : out meta_data_t;
       scz_in        : in  reg_sin_cos_z;
       mantissa_out  : out std_logic_vector;
-      exponent_out  : out std_logic_vector(StateNumbers_2_BitsNumbers(reg_size/arithm_size) - 1 downto 0)
+      exponent_out  : out std_logic_vector(StateNumbers_2_BitsNumbers(reg_size/arithm_size + 1) - 1 downto 0)
       );
 
   end component MantissaExponent_CNV_coarse;

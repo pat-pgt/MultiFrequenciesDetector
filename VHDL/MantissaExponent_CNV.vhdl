@@ -68,14 +68,19 @@ entity MantissaExponent_CNV_coarse is
     --! Please note the highest bit is always 0 is this project,
     --!   as the conversion X,Y to module angle is a non negative and a 0 2.PI.
     mantissa_out  : out std_logic_vector;
-    --! The power 2 of the number of bits is the size of the registers
+    --! The power 2 of the number of bits is the size of the registers plus one
     --!   divided by the arithmetic.\n
-    --! Since it may not be a perfect power of 2,
-    --!   the highest exponent is always (others=>'1')\n
-    --! It is tricky as the exponent format relays on this ratio.
-    --! A new version is going to compute a standard binary exponent
-    --!   during the application (see in the code).
-    exponent_out  : out std_logic_vector(StateNumbers_2_BitsNumbers(reg_size/arithm_size) - 1 downto 0)
+    --! The 0 value is taken by an input value equal to a perfect 0.
+    --! Even in case the ratio, without the plus one, is a power of 2,
+    --!   the high bit is never equal to 1 as the input should always be positive.\n
+    --! For more details, see in the code.
+    -- exp detect  input  result
+    --      0      1xxx   1e4
+    --      1      01xx   1e3
+    --      2      001x   1e2
+    --      3      0001   1e1
+    --      4      0000   0e0
+    exponent_out  : out std_logic_vector(StateNumbers_2_BitsNumbers(reg_size/arithm_size + 1) - 1 downto 0)
     );
 
 end entity MantissaExponent_CNV_coarse;
@@ -84,10 +89,13 @@ end entity MantissaExponent_CNV_coarse;
 architecture arch of MantissaExponent_CNV_coarse is
   signal metadata_during_detection : meta_data_t;
   signal X_D_detect                : reg_type;
-  signal exponent_detect           : std_logic_vector(StateNumbers_2_BitsNumbers(reg_size/arithm_size) - 1 downto 0);
-  signal exponent_apply            : std_logic_vector(exponent_detect'range);
-  signal bloc_is_zero              : std_logic;
-  signal strobe_delay              : std_logic_vector(strobe_extra_setup_time downto 1);
+  signal exponent_detect           :
+    std_logic_vector(StateNumbers_2_BitsNumbers(reg_size/arithm_size + 1 ) - 1 downto 0);
+  signal exponent_apply : std_logic_vector(exponent_detect'range);
+  constant exponent_stop : std_logic_vector(exponent_detect'range) :=
+    std_logic_vector(to_unsigned(reg_size/arithm_size, exponent_apply'length));
+  signal bloc_is_zero : std_logic;
+  signal strobe_delay : std_logic_vector(strobe_extra_setup_time downto 1);
 begin
   assert mantissa_out'length > arithm_size + 1
     report "The length of the mantissa output (" & integer'image(mantissa_out'length) & ")" &
@@ -138,31 +146,36 @@ begin
   end process detect_proc;
 
   apply_proc : process(CLK)
-    variable md_temp : meta_data_t;
-    variable strobe_delay_v : std_logic_vector( strobe_delay'range );
+    variable md_temp        : meta_data_t;
+    variable strobe_delay_v : std_logic_vector(strobe_delay'range);
   begin
     CLK_IF : if rising_edge(CLK) then
       REGSYNC_IF : if reg_sync = '1' then
         if metadata_during_detection.strobe = '1' then
           -- Some new data is arriving.
           -- Clear the strobe. Set the new MD. Set the exponent.
-          md_temp        := metadata_during_detection;
-          md_temp.strobe := '0';
-          meta_data_out  <= md_temp;
-          exponent_out   <= not exponent_detect;
-          exponent_apply <= exponent_detect;
+          md_temp                                                           := metadata_during_detection;
+          md_temp.strobe                                                    := '0';
+          meta_data_out                                                     <= md_temp;
+          --! The is a validation to perform here.
+          --! The subtract may take some time.
+          --! But it is not a problem until the strobe minus the setup time returns to high.
+          exponent_out                                                      <=
+            std_logic_vector( unsigned ( exponent_stop ) - unsigned( exponent_detect ));
+          exponent_apply(exponent_apply'low + exponent_detect'length - 1 downto exponent_apply'low ) <=
+            exponent_detect;
         else
           -- No new data is arriving. Set the strobe, now or later
           if strobe_delay'length > 0 then
-            strobe_delay_v := strobe_delay;
+            strobe_delay_v                      := strobe_delay;
             strobe_delay_v(strobe_delay_v'high) := '1';
-            strobe_delay <= strobe_delay_v;
+            strobe_delay                        <= strobe_delay_v;
           else
             meta_data_out.strobe <= '1';
           end if;
         end if;
       else
-        if metadata_during_detection.strobe = '0' and and(exponent_apply) /= '1' then
+        if metadata_during_detection.strobe = '0' and exponent_apply /= exponent_stop then
           -- If the strobe is on, that does not make conflicts with the detect process
           exponent_apply <= std_logic_vector(unsigned(exponent_apply) + 1);
           mantissa_out(mantissa_out'high downto mantissa_out'high - arithm_size + 1) <=
@@ -175,13 +188,13 @@ begin
         end if;
         DELAY_NOT_0 : if strobe_delay'length > 0 then
           strobe_delay_v := strobe_delay;
-          if strobe_delay_v(strobe_delay_v 'low ) = '1' then
+          if strobe_delay_v(strobe_delay_v 'low) = '1' then
             meta_data_out.strobe <= '1';
           end if;
-          strobe_delay_v(strobe_delay_v'high - 1 downto strobe_delay_v'low ) :=
-            strobe_delay_v(strobe_delay_v'high downto strobe_delay_v'low + 1 );
+          strobe_delay_v(strobe_delay_v'high - 1 downto strobe_delay_v'low) :=
+            strobe_delay_v(strobe_delay_v'high downto strobe_delay_v'low + 1);
           strobe_delay_v(strobe_delay_v'high) := '0';
-          strobe_delay <= strobe_delay_v;
+          strobe_delay                        <= strobe_delay_v;
         end if DELAY_NOT_0;
       end if REGSYNC_IF;
     end if CLK_IF;
